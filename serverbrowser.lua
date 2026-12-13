@@ -1,14 +1,3 @@
---[[
-	SERVER BROWSER - Liquid Glass UI (toi uu cho dien thoai)
-	- Kinh mo: nen ban trong suot, vien gradient sang, lop bong sang phia tren
-	- Nut tron noi (keo tha duoc) dong / mo menu, icon bien hinh 3 gach <-> X
-	- Hieu ung nhe: chi tween Transparency / Scale -> muot tren may yeu
-	- Logic (cache, retry 429, load more, reset, teleport) giu nguyen nhu ban goc
-
-	Tuy chon (bat neu may khoe):
-	  UI.BLUR  = true  -> lam mo nhe man hinh game khi menu mo (ton GPU hon)
-	  UI.SHEEN = true  -> vien kinh xoay cham, tao cam giac "chat long"
-]]
 
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
@@ -705,4 +694,495 @@ local function setOpen(open)
 	local token = openToken
 	if open then
 		window.Visible = true
-		windowScale.Scale
+		windowScale.Scale = 0.92
+		tween(windowScale, { Scale = 1 }, 0.22, Enum.EasingStyle.Back)
+		task.defer(keepOnScreen, window)
+		if sheenTween then
+			sheenTween:Play()
+		end
+	else
+		tween(windowScale, { Scale = 0.92 }, 0.12)
+		task.delay(0.12, function()
+			if openToken == token then
+				window.Visible = false
+				if sheenTween then
+					sheenTween:Pause()
+				end
+			end
+		end)
+	end
+	if blur then
+		tween(blur, { Size = open and 14 or 0 }, 0.25)
+	end
+	applyIcon(open)
+end
+
+applyIcon(true, true)
+if blur then
+	blur.Size = 14
+end
+
+-- Chi keo menu bang header de khong chan cuon danh sach ben trong
+makeDraggable(header, window)
+makeDraggable(toggleBtn, toggleBtn, function()
+	setOpen(not isOpen)
+end)
+
+hideBtn.Activated:Connect(function()
+	setOpen(false)
+end)
+closeBtn.Activated:Connect(function()
+	gui:Destroy()
+end)
+
+-- ============================================================
+--  Request co retry + xu ly 429
+-- ============================================================
+local function errorText(code)
+	return ({
+		RATE_LIMIT = "429 RATE LIMITED " .. DASH .. " TOO MANY REQUESTS",
+		FORBIDDEN = "403 FORBIDDEN " .. DASH .. " ACCESS BLOCKED",
+		UNAUTHORIZED = "401 UNAUTHORIZED",
+		SERVER_ERROR = "5xx ROBLOX SERVER ERROR",
+		NETWORK_ERROR = "NETWORK / EXECUTOR ERROR",
+		INVALID_JSON = "INVALID JSON RESPONSE",
+		EMPTY_BODY = "EMPTY RESPONSE BODY",
+	})[code] or ("REQUEST FAILED: " .. tostring(code))
+end
+
+local function fetchPage(url, hasCache)
+	local rateHits = 0
+	for attempt = 0, CFG.RETRY_MAX do
+		local ok, res = pcall(function()
+			return httpRequest({
+				Url = url,
+				Method = "GET",
+				Headers = { ["User-Agent"] = "Mozilla/5.0", Accept = "application/json" },
+			})
+		end)
+		if not ok or not res then
+			return nil, "NETWORK_ERROR"
+		end
+
+		local status = res.StatusCode or res.Status or 0
+
+		if status == 429 then
+			rateHits += 1
+			if attempt >= CFG.RETRY_MAX then
+				return nil, "RATE_LIMIT"
+			end
+			local delaySec = if rateHits >= 2
+				then CFG.RATE_COOLDOWN + jitter()
+				else math.pow(CFG.RETRY_BASE, attempt + 1) + jitter()
+			local msg = string.format(
+				HOURGLASS .. " 429 RATE LIMITED " .. DASH .. " WAITING %.0fs THEN RETRYING (%d/%d)",
+				delaySec,
+				attempt + 1,
+				CFG.RETRY_MAX
+			)
+			if hasCache then
+				showBanner(msg)
+				overlay.Visible = false
+			else
+				overlay.Visible = true
+				overlayLabel.Text = msg
+			end
+			setStatus("RATE LIMITED " .. DASH .. " WAITING " .. math.floor(delaySec) .. "s", Theme.AMBER)
+			toast(string.format(HOURGLASS .. " 429 " .. DASH .. " RETRYING IN %.0fs", delaySec), Theme.AMBER)
+
+			local remaining = math.floor(delaySec)
+			task.spawn(function()
+				while remaining > 0 do
+					task.wait(1)
+					remaining -= 1
+					local t = string.format(
+						HOURGLASS .. " 429 RATE LIMITED " .. DASH .. " %.0fs REMAINING (%d/%d)",
+						remaining,
+						attempt + 1,
+						CFG.RETRY_MAX
+					)
+					if hasCache then
+						if banner.Visible then
+							bannerLabel.Text = t
+						end
+					elseif overlay.Visible then
+						overlayLabel.Text = t
+					end
+				end
+			end)
+			task.wait(delaySec)
+			if hasCache then
+				hideBanner()
+			end
+			continue
+		end
+
+		if status == 403 then
+			return nil, "FORBIDDEN"
+		end
+		if status == 401 then
+			return nil, "UNAUTHORIZED"
+		end
+		if status >= 500 then
+			return nil, "SERVER_ERROR"
+		end
+		if status ~= 200 and status ~= 0 then
+			return nil, "HTTP_" .. tostring(status)
+		end
+		if not res.Body or res.Body == "" then
+			return nil, "EMPTY_BODY"
+		end
+
+		local decodedOk, decoded = pcall(HttpService.JSONDecode, HttpService, res.Body)
+		if not decodedOk or not decoded then
+			return nil, "INVALID_JSON"
+		end
+		return decoded, nil
+	end
+	return nil, "RATE_LIMIT"
+end
+
+-- ============================================================
+--  Hien thi danh sach
+-- ============================================================
+local function clearList()
+	for _, child in ipairs(list:GetChildren()) do
+		if child:IsA("Frame") then
+			child:Destroy()
+		end
+	end
+end
+
+local function sortServers()
+	table.sort(state.servers, function(a, b)
+		local pa, pb = a.playing or 999, b.playing or 999
+		if pa ~= pb then
+			return pa < pb
+		end
+		return (a.ping or 999) < (b.ping or 999)
+	end)
+end
+
+local function pingColor(ping)
+	if ping < 100 then
+		return Theme.GREEN_GLOW
+	elseif ping < 200 then
+		return Theme.AMBER
+	end
+	return Theme.RED
+end
+
+local function loadColor(ratio)
+	if ratio > 0.8 then
+		return Theme.RED
+	elseif ratio > 0.5 then
+		return Theme.AMBER
+	end
+	return Theme.CYAN
+end
+
+-- The server dang the kinh
+local function buildRow(server, rank)
+	local isTop = rank == 1
+	local baseT = isTop and 0.86 or 0.93
+	local baseStrokeT = isTop and 0.5 or 0.84
+	local accent = isTop and Theme.CYAN or Theme.WHITE
+
+	local row = create("Frame", {
+		Size = UDim2.new(1, 0, 0, ROW_H),
+		BackgroundColor3 = accent,
+		BackgroundTransparency = baseT,
+		BorderSizePixel = 0,
+		LayoutOrder = rank,
+	}, list)
+	corner(16, row)
+	create("UIGradient", { Rotation = 20, Transparency = NumberSequence.new(0, 0.55) }, row)
+	local rowStroke = stroke(1, accent, baseStrokeT, row)
+
+	row.MouseEnter:Connect(function()
+		tween(row, { BackgroundTransparency = baseT - 0.05 })
+		tween(rowStroke, { Transparency = baseStrokeT - 0.25 })
+	end)
+	row.MouseLeave:Connect(function()
+		tween(row, { BackgroundTransparency = baseT })
+		tween(rowStroke, { Transparency = baseStrokeT })
+	end)
+
+	-- So thu tu
+	create("TextLabel", {
+		Position = UDim2.new(0, 14, 0, 0),
+		Size = UDim2.new(0, 26, 1, 0),
+		BackgroundTransparency = 1,
+		Text = string.format("%02d", rank),
+		TextColor3 = isTop and Theme.CYAN or Theme.TEXT_SEC,
+		Font = Enum.Font.GothamBold,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, row)
+
+	-- Job ID
+	create("TextLabel", {
+		Position = UDim2.new(0, 44, 0, 8),
+		Size = UDim2.new(1, -182, 0, 14),
+		BackgroundTransparency = 1,
+		Text = tostring(server.id):sub(1, 18) .. "...",
+		TextColor3 = Theme.TEXT_SEC,
+		Font = Enum.Font.Code,
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	}, row)
+
+	-- So nguoi choi
+	local playing, maxPlayers = server.playing or 0, server.maxPlayers or 20
+	local ratio = playing / math.max(maxPlayers, 1)
+	create("TextLabel", {
+		Position = UDim2.new(0, 44, 0, 22),
+		Size = UDim2.new(1, -182, 0, 22),
+		BackgroundTransparency = 1,
+		RichText = true,
+		Text = string.format(
+			'<font color="%s" size="16"><b>%d</b></font><font color="%s"> / %d players</font>',
+			toHex(Theme.TEXT_PRI),
+			playing,
+			toHex(Theme.TEXT_MID),
+			maxPlayers
+		),
+		TextColor3 = Theme.TEXT_PRI,
+		Font = Enum.Font.Gotham,
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, row)
+
+	-- Thanh muc do day
+	local barBg = create("Frame", {
+		Position = UDim2.new(0, 44, 0, 47),
+		Size = UDim2.new(1, -182, 0, 3),
+		BackgroundColor3 = Theme.WHITE,
+		BackgroundTransparency = 0.86,
+		BorderSizePixel = 0,
+	}, row)
+	corner(2, barBg)
+	local barFill = create("Frame", {
+		Size = UDim2.new(math.clamp(ratio, 0, 1), 0, 1, 0),
+		BackgroundColor3 = loadColor(ratio),
+		BorderSizePixel = 0,
+	}, barBg)
+	corner(2, barFill)
+
+	-- Ping
+	local ping = server.ping or 999
+	create("TextLabel", {
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -82, 0, 0),
+		Size = UDim2.new(0, 54, 1, 0),
+		BackgroundTransparency = 1,
+		Text = ping .. "ms",
+		TextColor3 = pingColor(ping),
+		Font = Enum.Font.GothamBold,
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Right,
+	}, row)
+
+	-- Nut JOIN (vien thuoc kinh xanh)
+	local joinBtn = glassButton(row, {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -10, 0.5, 0),
+		Size = UDim2.new(0, 64, 0, 36),
+		Text = "JOIN",
+		TextSize = 13,
+	}, Theme.GREEN, Theme.GREEN_GLOW, 18)
+	joinBtn.Activated:Connect(function()
+		toast("TELEPORTING TO " .. tostring(server.id):sub(1, 16) .. "...", Theme.CYAN)
+		local ok, err = pcall(function()
+			ReplicatedStorage.__ServerBrowser:InvokeServer("teleport", server.id)
+		end)
+		if not ok then
+			toast("TELEPORT FAILED: " .. tostring(err), Theme.RED)
+			setStatus("TELEPORT FAILED", Theme.RED)
+		end
+	end)
+end
+
+local function render()
+	clearList()
+	sortServers()
+	local total = #state.servers
+	local shown = math.min(total, CFG.MAX_SHOW)
+	for i = 1, shown do
+		buildRow(state.servers[i], i)
+	end
+	countLabel.Text = "SHOWING " .. shown .. " / " .. total
+	placeLabel.Text = "PLACE " .. DOT .. " " .. tostring(PlaceId) .. " " .. DOT .. " PAGE " .. tostring(state.pages)
+	if state.finished then
+		setStatus("CACHE DONE " .. DASH .. " " .. total .. " SERVERS", Theme.GREEN_GLOW)
+	else
+		setStatus("CACHE SAVED " .. DASH .. " " .. total .. " SERVERS " .. DASH .. " PAGE " .. state.pages, Theme.CYAN)
+	end
+end
+
+local function resetCache()
+	state.servers = {}
+	state.cursor = nil
+	state.finished = false
+	state.lastUpdate = 0
+	state.pages = 0
+	hideBanner()
+	clearList()
+	countLabel.Text = "SHOWING 0 / 0"
+	placeLabel.Text = "PLACE " .. DOT .. " " .. tostring(PlaceId)
+	setStatus("CACHE RESET", Theme.RED)
+	toast("CACHE RESET", Theme.RED)
+end
+
+-- ============================================================
+--  Tai server
+-- ============================================================
+local busy = false
+
+local function setButtonsEnabled(enabled)
+	for _, b in ipairs({ refreshBtn, moreBtn, resetBtn }) do
+		b.Active = enabled
+		b.TextTransparency = enabled and 0 or 0.5
+	end
+end
+
+local function loadServers(maxPages, doReset)
+	if busy then
+		return
+	end
+	busy = true
+	if doReset then
+		resetCache()
+	end
+	setButtonsEnabled(false)
+	refreshBtn.Text = "LOADING"
+	moreBtn.Text = "WAIT"
+
+	local pagesDone, lastErr = 0, nil
+	repeat
+		if state.finished or not gui.Parent then
+			break
+		end
+		pagesDone += 1
+		state.pages += 1
+
+		local hasCache = #state.servers > 0
+		if hasCache then
+			overlay.Visible = false
+		else
+			overlay.Visible = true
+			overlayLabel.Text = "SCANNING PAGE " .. state.pages .. ELLIPSIS
+		end
+		setStatus("PAGE " .. state.pages .. " " .. DASH .. " " .. #state.servers .. " FOUND", Theme.AMBER)
+
+		local baseUrl = ("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100"):format(PlaceId)
+		local url = if state.cursor then baseUrl .. "&cursor=" .. HttpService:UrlEncode(state.cursor) else baseUrl
+		local data, err = fetchPage(url, hasCache)
+
+		if not data then
+			local msg = errorText(err)
+			if not hasCache then
+				overlayLabel.Text = msg
+			end
+			setStatus(msg, Theme.RED)
+			toast(msg, Theme.RED)
+			lastErr = err
+			break
+		end
+
+		for _, s in ipairs(data.data or {}) do
+			if s.id and s.id ~= game.JobId then
+				local playing, maxP = s.playing or 0, s.maxPlayers or 0
+				if maxP == 0 or playing < maxP then
+					table.insert(state.servers, s)
+				end
+			end
+		end
+
+		state.cursor = data.nextPageCursor
+		state.lastUpdate = tick()
+		if not state.cursor or state.cursor == "" then
+			state.finished = true
+			state.cursor = nil
+		end
+
+		if not state.finished and pagesDone < maxPages then
+			local msg = string.format("PAGE %d DONE " .. DASH .. " WAITING %.1fs" .. ELLIPSIS, state.pages, CFG.PAGE_DELAY)
+			if #state.servers > 0 then
+				render()
+				showBanner(msg)
+			else
+				overlayLabel.Text = msg
+			end
+			setStatus(msg, Theme.CYAN)
+			task.wait(CFG.PAGE_DELAY)
+			hideBanner()
+		end
+	until pagesDone >= maxPages
+
+	if not gui.Parent then
+		busy = false
+		return
+	end
+
+	overlay.Visible = false
+	hideBanner()
+	render()
+
+	if lastErr then
+		if #state.servers > 0 then
+			toast(errorText(lastErr) .. " " .. DASH .. " SHOWING " .. #state.servers .. " CACHED", Theme.AMBER)
+			setStatus(errorText(lastErr) .. " | PARTIAL " .. #state.servers, Theme.AMBER)
+		else
+			setStatus(errorText(lastErr), Theme.RED)
+		end
+	elseif state.finished then
+		setStatus("FULL SCAN DONE " .. DASH .. " " .. #state.servers .. " SERVERS", Theme.GREEN_GLOW)
+		toast("SCAN COMPLETE " .. DASH .. " " .. #state.servers .. " SERVERS", Theme.GREEN_GLOW)
+	else
+		setStatus("PAGE SAVED " .. DASH .. " TAP LOAD MORE TO CONTINUE", Theme.CYAN)
+	end
+
+	setButtonsEnabled(true)
+	refreshBtn.Text = "REFRESH"
+	moreBtn.Text = "LOAD MORE"
+	busy = false
+end
+
+-- ============================================================
+--  Su kien nut
+-- ============================================================
+refreshBtn.Activated:Connect(function()
+	task.spawn(function()
+		local age = tick() - state.lastUpdate
+		if #state.servers > 0 and age <= CFG.CACHE_TIME then
+			render()
+			toast("CACHE STILL FRESH (" .. math.floor(CFG.CACHE_TIME - age) .. "s) " .. DASH .. " RESET TO RELOAD", Theme.CYAN)
+			return
+		end
+		loadServers(2, true)
+	end)
+end)
+
+moreBtn.Activated:Connect(function()
+	task.spawn(function()
+		if state.finished then
+			toast("ALL PAGES LOADED " .. DASH .. " NO MORE SERVERS", Theme.AMBER)
+			setStatus("NO MORE PAGES", Theme.AMBER)
+			return
+		end
+		loadServers(2, false)
+	end)
+end)
+
+resetBtn.Activated:Connect(function()
+	if not busy then
+		resetCache()
+	end
+end)
+
+-- Chay lan dau
+task.spawn(function()
+	loadServers(2, true)
+end)
