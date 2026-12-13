@@ -1,5 +1,5 @@
 
---checkmap
+--Check
 local placeId = game.PlaceId
 local World1 = placeId == 2753915549
 local World2 = placeId == 4442272183  or placeId == 79091703265657
@@ -7,7 +7,6 @@ local World3 = placeId == 7449423635 or placeId == 100117331123089
 if not (World1 or World2 or World3) then
 	game:GetService("Players").LocalPlayer:Kick("Supported Blox Fruits")
 end
-
 
 
 local HttpService = game:GetService("HttpService")
@@ -30,7 +29,7 @@ end
 local UI = {
 	BLUR = false,
 	SHEEN = false,
-	GLASS_ALPHA = 0.3, -- do trong suot cua cua so (0 = dac, 1 = vo hinh). Tang len neu muon kinh trong hon
+	GLASS_ALPHA = 0.2, -- do trong suot cua cua so (0 = dac, 1 = vo hinh). Tang len neu muon kinh trong hon
 }
 
 local CFG = {
