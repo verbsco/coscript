@@ -943,7 +943,7 @@ local function buildRow(server, rank)
 		Position = UDim2.new(0, 44, 0, 8),
 		Size = UDim2.new(1, -216, 0, 14),
 		BackgroundTransparency = 1,
-		Text = tostring(server.id):sub(1, 100) .. "...",
+		Text = tostring(server.id):sub(1, 1000),
 		TextColor3 = Theme.TEXT_SEC,
 		Font = Enum.Font.Code,
 		TextSize = 11,
@@ -1018,7 +1018,7 @@ local function buildRow(server, rank)
 		end
 		local ok, err = copyToClipboard(serverId)
 		if ok then
-			toast("COPIED ID: " .. serverId:sub(1, 100) .. "...", Theme.CYAN)
+			toast("COPIED ID: " .. serverId:sub(1, 10000), Theme.CYAN)
 		else
 			toast("COPY FAILED: " .. tostring(err), Theme.RED)
 		end
@@ -1033,7 +1033,7 @@ local function buildRow(server, rank)
 		TextSize = 10,
 	}, Theme.GREEN, Theme.GREEN_GLOW, 14)
 	joinBtn.Activated:Connect(function()
-		toast("TELEPORTING TO " .. tostring(server.id):sub(1, 100) .. "...", Theme.CYAN)
+		toast("TELEPORTING TO " .. tostring(server.id):sub(1, 10000), Theme.CYAN)
 		local ok, err = pcall(function()
 			ReplicatedStorage.__ServerBrowser:InvokeServer("teleport", server.id)
 		end)
