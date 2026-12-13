@@ -212,6 +212,7 @@ local function screenSize()
 end
 
 -- Dua doi tuong ve lai neu bi tha ra ngoai man hinh
+--[[
 local function keepOnScreen(obj)
 	local screen = screenSize()
 	local p, s = obj.AbsolutePosition, obj.AbsoluteSize
@@ -223,6 +224,7 @@ local function keepOnScreen(obj)
 	end
 end
 
+]]
 -- Keo tha bang chuot / ngon tay theo CA HAI TRUC (ngang + doc).
 -- handles: 1 object hoac bang cac object. onTap chay khi nha ra ma khong keo.
 local function makeDraggable(handles, target, onTap)
@@ -881,6 +883,14 @@ local function loadColor(ratio)
 	return Theme.CYAN
 end
 
+local function copyToClipboard(text)
+	local fn = setclipboard or toclipboard or toClipboard
+	if type(fn) ~= "function" then
+		return false, "CLIPBOARD NOT SUPPORTED"
+	end
+	return pcall(fn, tostring(text))
+end
+
 -- The server dang the kinh
 local function buildRow(server, rank)
 	local isTop = rank == 1
@@ -923,7 +933,7 @@ local function buildRow(server, rank)
 	-- Job ID
 	create("TextLabel", {
 		Position = UDim2.new(0, 44, 0, 8),
-		Size = UDim2.new(1, -182, 0, 14),
+		Size = UDim2.new(1, -216, 0, 14),
 		BackgroundTransparency = 1,
 		Text = tostring(server.id):sub(1, 18) .. "...",
 		TextColor3 = Theme.TEXT_SEC,
@@ -938,7 +948,7 @@ local function buildRow(server, rank)
 	local ratio = playing / math.max(maxPlayers, 1)
 	create("TextLabel", {
 		Position = UDim2.new(0, 44, 0, 22),
-		Size = UDim2.new(1, -182, 0, 22),
+		Size = UDim2.new(1, -216, 0, 22),
 		BackgroundTransparency = 1,
 		RichText = true,
 		Text = string.format(
@@ -957,7 +967,7 @@ local function buildRow(server, rank)
 	-- Thanh muc do day
 	local barBg = create("Frame", {
 		Position = UDim2.new(0, 44, 0, 47),
-		Size = UDim2.new(1, -182, 0, 3),
+		Size = UDim2.new(1, -216, 0, 3),
 		BackgroundColor3 = Theme.WHITE,
 		BackgroundTransparency = 0.86,
 		BorderSizePixel = 0,
@@ -974,24 +984,46 @@ local function buildRow(server, rank)
 	local ping = server.ping or 999
 	create("TextLabel", {
 		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -82, 0, 0),
-		Size = UDim2.new(0, 54, 1, 0),
+		Position = UDim2.new(1, -118, 0, 0),
+		Size = UDim2.new(0, 48, 1, 0),
 		BackgroundTransparency = 1,
 		Text = ping .. "ms",
 		TextColor3 = pingColor(ping),
 		Font = Enum.Font.GothamBold,
-		TextSize = 13,
+		TextSize = 10,
 		TextXAlignment = Enum.TextXAlignment.Right,
 	}, row)
 
-	-- Nut JOIN (vien thuoc kinh xanh)
+	-- Nut COPY ID
+	local copyBtn = glassButton(row, {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -62, 0.5, 0),
+		Size = UDim2.new(0, 46, 0, 28),
+		Text = "COPY",
+		TextSize = 10,
+	}, Theme.CYAN, Theme.CYAN, 14)
+	copyBtn.Activated:Connect(function()
+		local serverId = tostring(server.id or "")
+		if serverId == "" then
+			toast("INVALID SERVER ID", Theme.RED)
+			return
+		end
+		local ok, err = copyToClipboard(serverId)
+		if ok then
+			toast("COPIED ID: " .. serverId:sub(1, 16) .. "...", Theme.CYAN)
+		else
+			toast("COPY FAILED: " .. tostring(err), Theme.RED)
+		end
+	end)
+
+	-- Nut JOIN
 	local joinBtn = glassButton(row, {
 		AnchorPoint = Vector2.new(1, 0.5),
 		Position = UDim2.new(1, -10, 0.5, 0),
-		Size = UDim2.new(0, 64, 0, 36),
+		Size = UDim2.new(0, 46, 0, 28),
 		Text = "JOIN",
-		TextSize = 13,
-	}, Theme.GREEN, Theme.GREEN_GLOW, 18)
+		TextSize = 10,
+	}, Theme.GREEN, Theme.GREEN_GLOW, 14)
 	joinBtn.Activated:Connect(function()
 		toast("TELEPORTING TO " .. tostring(server.id):sub(1, 16) .. "...", Theme.CYAN)
 		local ok, err = pcall(function()
@@ -1186,3 +1218,4 @@ end)
 task.spawn(function()
 	loadServers(2, true)
 end)
+
